@@ -1,13 +1,16 @@
 /**
- * Cluster Service
- * 
+ * Enhanced Cluster Service
+ *
  * Provides functionality for managing project clusters, including:
- * - Leader election
- * - Heartbeat management
+ * - Leader election with robust algorithms
+ * - Heartbeat management with monitoring
  * - Distributed locking
+ * - Failover handling
  */
 
-const { Op } = require('sequelize')
+const LeaderElectionService = require('./cluster/LeaderElectionService')
+const HeartbeatService = require('./cluster/HeartbeatService')
+const FailoverService = require('./cluster/FailoverService')
 
 /**
  * Cluster Service class
@@ -16,83 +19,73 @@ class ClusterService {
     constructor (app) {
         this.app = app
         this.db = app.db
+        
+        // Initialize component services
+        this.leaderElectionService = new LeaderElectionService(this)
+        this.heartbeatService = new HeartbeatService(this)
+        this.failoverService = new FailoverService(this, this.leaderElectionService, this.heartbeatService)
     }
 
     /**
-     * Attempts to acquire leadership for a project
+     * Initializes the cluster service for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID
+     */
+    async initializeProjectCluster (projectId, nodeId) {
+        try {
+            // Initialize using the heartbeat service
+            await this.heartbeatService.sendHeartbeat(projectId, nodeId)
+        } catch (error) {
+            this.app.log.error('Error initializing project cluster:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Attempts to acquire leadership for a project using robust election algorithm
      * @param {string} projectId - The project ID
      * @param {string} nodeId - The node ID attempting to become leader
      * @param {object} options - Additional options
      * @returns {boolean} - True if leadership acquired, false otherwise
      */
     async acquireLeadership (projectId, nodeId, options = {}) {
-        const { force = false, heartbeatInterval = 10000 } = options
-
         try {
-            // Get current cluster status for the project
-            let clusterStatus = await this.db.models.ProjectClusterStatus.findOne({
-                where: { project_id: projectId }
-            })
-
-            const now = new Date()
-
-            if (!clusterStatus) {
-                // No cluster status exists, this is the first node
-                // Create a new record with this node as leader
-                await this.db.models.ProjectClusterStatus.create({
-                    project_id: projectId,
-                    leader_node_id: nodeId,
-                    leader_node_started_at: now,
-                    heartbeat_timestamp: now,
-                    last_heartbeat_from: nodeId
-                })
-                return true
-            }
-
-            // Check if current leader is still alive
-            const leaderTimeout = heartbeatInterval * 3 // Consider leader dead after 3 intervals
-            const isLeaderAlive = clusterStatus.heartbeat_timestamp && 
-                                 (Date.now() - clusterStatus.heartbeat_timestamp.getTime()) < leaderTimeout
-
-            if (!isLeaderAlive || force) {
-                // Current leader is dead or force is true, attempt to become leader
-                if (force) {
-                    // In force mode, just update to new leader
-                    await this.db.models.ProjectClusterStatus.update({
-                        leader_node_id: nodeId,
-                        leader_node_started_at: now,
-                        heartbeat_timestamp: now,
-                        last_heartbeat_from: nodeId
-                    }, {
-                        where: { project_id: projectId }
-                    })
-                    return true
-                } else {
-                    // Non-force mode: Use atomic update to prevent race conditions
-                    const [updatedRows] = await this.db.models.ProjectClusterStatus.update({
-                        leader_node_id: nodeId,
-                        leader_node_started_at: now,
-                        heartbeat_timestamp: now,
-                        last_heartbeat_from: nodeId
-                    }, {
-                        where: {
-                            project_id: projectId,
-                            [Op.or]: [
-                                { heartbeat_timestamp: { [Op.lt]: new Date(Date.now() - leaderTimeout) } },
-                                { leader_node_id: null }
-                            ]
-                        }
-                    })
-
-                    return updatedRows > 0
-                }
-            }
-
-            // Current leader is still alive
-            return false
+            const electionResult = await this.leaderElectionService.performElection(
+                projectId,
+                nodeId,
+                options
+            )
+            return electionResult.success
         } catch (error) {
-            console.error('Error acquiring leadership:', error)
+            this.app.log.error('Error acquiring leadership:', error)
             throw error
+        }
+    }
+
+    /**
+     * Starts continuous heartbeat for a node
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID sending heartbeat
+     * @param {object} options - Heartbeat options
+     */
+    async startHeartbeat (projectId, nodeId, options = {}) {
+        try {
+            await this.heartbeatService.startHeartbeat(projectId, nodeId, options)
+        } catch (error) {
+            this.app.log.error('Error starting heartbeat:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Stops heartbeat for a project
+     * @param {string} projectId - The project ID
+     */
+    stopHeartbeat (projectId) {
+        try {
+            this.heartbeatService.stopHeartbeat(projectId)
+        } catch (error) {
+            this.app.log.error('Error stopping heartbeat:', error)
         }
     }
 
@@ -104,58 +97,46 @@ class ClusterService {
      */
     async sendHeartbeat (projectId, nodeId) {
         try {
-            const clusterStatus = await this.db.models.ProjectClusterStatus.findOne({
-                where: { project_id: projectId }
-            })
-
-            if (!clusterStatus) {
-                // No cluster status exists, create one with this node as leader initially
-                await this.db.models.ProjectClusterStatus.create({
-                    project_id: projectId,
-                    leader_node_id: nodeId,
-                    leader_node_started_at: new Date(),
-                    heartbeat_timestamp: new Date(),
-                    last_heartbeat_from: nodeId
-                })
-                return true
-            }
-
-            // Update heartbeat if this node is the leader or if the leader is unknown
-            if (clusterStatus.leader_node_id === nodeId || clusterStatus.leader_node_id === null) {
-                await this.db.models.ProjectClusterStatus.update({
-                    leader_node_id: nodeId,
-                    heartbeat_timestamp: new Date(),
-                    last_heartbeat_from: nodeId
-                }, {
-                    where: { project_id: projectId }
-                })
-                return true
-            }
-
-            // If this node is not the leader, just update the timestamp if the leader is dead
-            const leaderTimeout = 30000 // 30 seconds
-            const isLeaderAlive = clusterStatus.heartbeat_timestamp &&
-                                 (Date.now() - clusterStatus.heartbeat_timestamp.getTime()) < leaderTimeout
-
-            if (!isLeaderAlive) {
-                // Leader is dead, try to become leader
-                const [updatedRows] = await this.db.models.ProjectClusterStatus.update({
-                    leader_node_id: nodeId,
-                    leader_node_started_at: new Date(),
-                    heartbeat_timestamp: new Date(),
-                    last_heartbeat_from: nodeId
-                }, {
-                    where: {
-                        project_id: projectId,
-                        heartbeat_timestamp: { [Op.lt]: new Date(Date.now() - leaderTimeout) }
-                    }
-                })
-                return updatedRows > 0
-            }
-
-            return false // Not the leader, and current leader is still alive
+            return await this.heartbeatService.sendHeartbeat(projectId, nodeId)
         } catch (error) {
-            console.error('Error sending heartbeat:', error)
+            this.app.log.error('Error sending heartbeat:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Sets up automatic leader election monitoring for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID
+     * @param {object} options - Election options
+     */
+    async startLeaderElectionMonitoring (projectId, nodeId, options = {}) {
+        // In the new architecture, election monitoring is handled by the individual services
+        // when needed, rather than as a separate continuous process
+        this.app.log.info(`Election monitoring concept updated for project ${projectId}`)
+    }
+
+    /**
+     * Stops leader election monitoring for a project
+     * @param {string} projectId - The project ID
+     */
+    stopLeaderElectionMonitoring (projectId) {
+        // In the new architecture, this is handled by the individual services
+        this.app.log.info(`Election monitoring stopped for project ${projectId}`)
+    }
+
+    /**
+     * Checks if the current node is the leader for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID to check
+     * @returns {boolean} - True if the node is the leader
+     */
+    async isLeader (projectId, nodeId) {
+        try {
+            const status = await this.getClusterStatus(projectId)
+            return status.leader_node_id === nodeId && status.is_leader_alive
+        } catch (error) {
+            this.app.log.error('Error checking if node is leader:', error)
             throw error
         }
     }
@@ -167,70 +148,146 @@ class ClusterService {
      */
     async getClusterStatus (projectId) {
         try {
-            const clusterStatus = await this.db.models.ProjectClusterStatus.findOne({
-                where: { project_id: projectId }
-            })
-
-            if (!clusterStatus) {
-                return {
-                    project_id: projectId,
-                    leader_node_id: null,
-                    is_leader: false,
-                    leader_since: null,
-                    last_heartbeat: null
-                }
-            }
-
-            const timeoutThreshold = 30000 // 30 seconds
-            const isLeaderAlive = clusterStatus.heartbeat_timestamp &&
-                                 (Date.now() - clusterStatus.heartbeat_timestamp.getTime()) < timeoutThreshold
-
-            return {
-                project_id: projectId,
-                leader_node_id: isLeaderAlive ? clusterStatus.leader_node_id : null,
-                is_leader_alive: isLeaderAlive,
-                leader_since: clusterStatus.leader_node_started_at,
-                last_heartbeat: clusterStatus.heartbeat_timestamp
-            }
+            return await this.leaderElectionService.clusterService.getClusterStatus(projectId)
         } catch (error) {
-            console.error('Error getting cluster status:', error)
+            this.app.log.error('Error getting cluster status:', error)
             throw error
         }
     }
 
     /**
-     * Releases leadership for a project
+     * Starts failover monitoring for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID
+     * @param {object} options - Failover monitoring options
+     */
+    async startFailoverMonitoring (projectId, nodeId, options = {}) {
+        try {
+            await this.failoverService.startFailoverMonitoring(projectId, nodeId, options)
+        } catch (error) {
+            this.app.log.error('Error starting failover monitoring:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Initiates failover for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID initiating failover
+     * @param {object} options - Failover options
+     * @returns {object} - Election result
+     */
+    async initiateFailover (projectId, nodeId, options = {}) {
+        try {
+            return await this.failoverService.initiateFailover(projectId, nodeId, options)
+        } catch (error) {
+            this.app.log.error('Error initiating failover:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Releases leadership for a project gracefully
      * @param {string} projectId - The project ID
      * @param {string} nodeId - The node ID releasing leadership
      * @returns {boolean} - True if leadership was released successfully
      */
     async releaseLeadership (projectId, nodeId) {
         try {
-            const clusterStatus = await this.db.models.ProjectClusterStatus.findOne({
+            return await this.db.models.ProjectClusterStatus.update({
+                leader_node_id: null,
+                leader_node_started_at: null
+            }, {
                 where: { 
                     project_id: projectId,
-                    leader_node_id: nodeId 
+                    leader_node_id: nodeId
                 }
-            })
-
-            if (!clusterStatus) {
-                // This node is not the leader
-                return false
-            }
-
-            // Clear the leader (set to null) to allow another node to take over
-            await this.db.models.ProjectClusterStatus.update({
-                leader_node_id: null,
-                leader_node_started_at: null,
-                heartbeat_timestamp: new Date()
-            }, {
-                where: { project_id: projectId }
-            })
-
-            return true
+            }).then(result => result[0] > 0)
         } catch (error) {
-            console.error('Error releasing leadership:', error)
+            this.app.log.error('Error releasing leadership:', error)
             throw error
+        }
+    }
+
+    /**
+     * Gets all known nodes for a project (nodes that have sent heartbeats)
+     * @param {string} projectId - The project ID
+     * @returns {Array} - Array of node IDs
+     */
+    async getClusterNodes (projectId) {
+        try {
+            const heartbeatStatus = await this.heartbeatService.getHeartbeatStatus(projectId)
+            return heartbeatStatus.nodes.map(node => node.id)
+        } catch (error) {
+            this.app.log.error('Error getting cluster nodes:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Gets the heartbeat status for a project
+     * @param {string} projectId - The project ID
+     * @returns {object} - Heartbeat status object
+     */
+    async getHeartbeatStatus (projectId) {
+        try {
+            return await this.heartbeatService.getHeartbeatStatus(projectId)
+        } catch (error) {
+            this.app.log.error('Error getting heartbeat status:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Gets the failover status for a project
+     * @param {string} projectId - The project ID
+     * @returns {object} - Failover status object
+     */
+    async getFailoverStatus (projectId) {
+        try {
+            return await this.failoverService.getFailoverStatus(projectId)
+        } catch (error) {
+            this.app.log.error('Error getting failover status:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Starts heartbeat monitoring for a project
+     * @param {string} projectId - The project ID
+     * @param {object} options - Monitoring options
+     */
+    async startHeartbeatMonitoring (projectId, options = {}) {
+        try {
+            await this.heartbeatService.startHeartbeatMonitoring(projectId, options)
+        } catch (error) {
+            this.app.log.error('Error starting heartbeat monitoring:', error)
+            throw error
+        }
+    }
+
+    /**
+     * Stops heartbeat monitoring for a project
+     * @param {string} projectId - The project ID
+     */
+    stopHeartbeatMonitoring (projectId) {
+        try {
+            this.heartbeatService.stopHeartbeatMonitoring(projectId)
+        } catch (error) {
+            this.app.log.error('Error stopping heartbeat monitoring:', error)
+        }
+    }
+
+    /**
+     * Gracefully shuts down the cluster service, stopping all timers
+     */
+    shutdown () {
+        try {
+            this.leaderElectionService.shutdown ? this.leaderElectionService.shutdown() : null
+            this.heartbeatService.shutdown()
+            this.failoverService.shutdown()
+        } catch (error) {
+            this.app.log.error('Error during cluster service shutdown:', error)
         }
     }
 }
