@@ -221,6 +221,22 @@ const generateSnapshotDescription = async (instanceId, { target }) => {
         })
 }
 
+const getClusterStatus = async (instanceId) => {
+    return client.get(`/api/v1/projects/${instanceId}/cluster-status`).then(res => res.data)
+}
+
+const getClusterNodes = async (instanceId) => {
+    return client.get(`/api/v1/projects/${instanceId}/cluster-nodes`).then(res => res.data)
+}
+
+const acquireLeadership = async (instanceId, data) => {
+    return client.post(`/api/v1/projects/${instanceId}/acquire-leadership`, data).then(res => res.data)
+}
+
+const releaseLeadership = async (instanceId, data) => {
+    return client.post(`/api/v1/projects/${instanceId}/release-leadership`, data).then(res => res.data)
+}
+
 export default {
     create,
     getInstance,
@@ -251,5 +267,9 @@ export default {
     nameCheck,
     getResources,
     getStatus,
-    generateSnapshotDescription
+    generateSnapshotDescription,
+    getClusterStatus,
+    getClusterNodes,
+    acquireLeadership,
+    releaseLeadership
 }

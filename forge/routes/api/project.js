@@ -31,6 +31,9 @@ module.exports = async function (app) {
     app.register(ProjectActions, { prefix: '/:instanceId/actions' })
     app.register(ProjectSnapshots, { prefix: '/:instanceId/snapshots' })
 
+    // Cluster API routes
+    app.register(require('../cluster'), { prefix: '/:instanceId' })
+
     /**
      * Get the details of a given instance
      * @name /api/v1/projects/:instanceId
