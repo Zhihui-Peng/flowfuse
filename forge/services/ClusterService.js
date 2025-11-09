@@ -6,11 +6,13 @@
  * - Heartbeat management with monitoring
  * - Distributed locking
  * - Failover handling
+ * - Task management
  */
 
 const LeaderElectionService = require('./cluster/LeaderElectionService')
 const HeartbeatService = require('./cluster/HeartbeatService')
 const FailoverService = require('./cluster/FailoverService')
+const TaskManagementService = require('./cluster/TaskManagementService')
 
 /**
  * Cluster Service class
@@ -24,6 +26,7 @@ class ClusterService {
         this.leaderElectionService = new LeaderElectionService(this)
         this.heartbeatService = new HeartbeatService(this)
         this.failoverService = new FailoverService(this, this.leaderElectionService, this.heartbeatService)
+        this.taskManagementService = new TaskManagementService(this)
     }
 
     /**
@@ -35,6 +38,9 @@ class ClusterService {
         try {
             // Initialize using the heartbeat service
             await this.heartbeatService.sendHeartbeat(projectId, nodeId)
+            
+            // Initialize task management for the project
+            await this.taskManagementService.initializeProjectTasks(projectId, nodeId)
         } catch (error) {
             this.app.log.error('Error initializing project cluster:', error)
             throw error
@@ -253,6 +259,77 @@ class ClusterService {
     }
 
     /**
+     * Checks if tasks should run on this node for a project
+     * @param {string} projectId - The project ID
+     * @param {string} nodeId - The node ID
+     * @returns {boolean} - True if tasks should run
+     */
+    async shouldTasksRun (projectId, nodeId) {
+        try {
+            return await this.taskManagementService.shouldTasksRun(projectId, nodeId)
+        } catch (error) {
+            this.app.log.error('Error checking if tasks should run:', error)
+            return false
+        }
+    }
+
+    /**
+     * Identifies scheduled tasks in Node-RED flows
+     * @param {object} flows - Node-RED flows object
+     * @returns {Array} - Array of scheduled tasks
+     */
+    identifyScheduledTasks (flows) {
+        try {
+            return this.taskManagementService.identifyScheduledTasks(flows)
+        } catch (error) {
+            this.app.log.error('Error identifying scheduled tasks:', error)
+            return []
+        }
+    }
+
+    /**
+     * Registers a task with the management system
+     * @param {string} projectId - The project ID
+     * @param {object} task - The task to register
+     * @returns {boolean} - True if registration was successful
+     */
+    registerTask (projectId, task) {
+        try {
+            return this.taskManagementService.registerTask(projectId, task)
+        } catch (error) {
+            this.app.log.error('Error registering task:', error)
+            return false
+        }
+    }
+
+    /**
+     * Gets the current task state for a project
+     * @param {string} projectId - The project ID
+     * @returns {object} - Task state object
+     */
+    getProjectTaskState (projectId) {
+        try {
+            return this.taskManagementService.getProjectTaskState(projectId)
+        } catch (error) {
+            this.app.log.error('Error getting project task state:', error)
+            return null
+        }
+    }
+
+    /**
+     * Monitors flows for changes and updates task registration
+     * @param {string} projectId - The project ID
+     * @param {object} flows - Node-RED flows object
+     */
+    async monitorFlowChanges (projectId, flows) {
+        try {
+            return await this.taskManagementService.monitorFlowChanges(projectId, flows)
+        } catch (error) {
+            this.app.log.error('Error monitoring flow changes:', error)
+        }
+    }
+
+    /**
      * Starts heartbeat monitoring for a project
      * @param {string} projectId - The project ID
      * @param {object} options - Monitoring options
@@ -286,6 +363,7 @@ class ClusterService {
             this.leaderElectionService.shutdown ? this.leaderElectionService.shutdown() : null
             this.heartbeatService.shutdown()
             this.failoverService.shutdown()
+            this.taskManagementService.shutdown()
         } catch (error) {
             this.app.log.error('Error during cluster service shutdown:', error)
         }
