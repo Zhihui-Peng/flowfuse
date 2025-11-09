@@ -253,6 +253,9 @@ module.exports = async (options = {}) => {
         // Housekeeper
         await server.register(housekeeper)
 
+        // Cluster Service
+        await server.register(require('./cluster'))
+
         // HTTP Server configuration
         if (!server.settings.get('cookieSecret')) {
             await server.settings.set('cookieSecret', server.db.utils.generateToken(12))

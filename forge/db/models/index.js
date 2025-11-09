@@ -83,7 +83,8 @@ const modelTypes = [
     'TeamBrokerClient',
     'BrokerCredentials',
     'MQTTTopicSchema',
-    'TeamBrokerAgent'
+    'TeamBrokerAgent',
+    'ProjectClusterStatus'
 ]
 
 // A local map of the known models.

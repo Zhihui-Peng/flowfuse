@@ -140,6 +140,11 @@ module.exports = {
                 ownerType: 'project'
             }
         })
+        this.hasOne(M.ProjectClusterStatus, {
+            foreignKey: 'project_id',
+            sourceKey: 'id',
+            constraints: false
+        })
     },
     hooks: function (M, app) {
         return {
